@@ -1743,7 +1743,7 @@ function pruneStaleEtcHosts() {
 // マイクエストに無く、長期間観測されていないクエスト情報を削除する（ストレージ肥大化防止）。
 // Hell は回数を dataid 単位で共有・保持するため対象外。
 // 削除したクエストの上限値などは、次にクエスト一覧を開いた時に再取得される。
-const QUEST_META_STALE_MS = 30 * 24 * 60 * 60 * 1000;
+const QUEST_META_STALE_MS = 3 * 24 * 60 * 60 * 1000;
 function pruneStaleQuestMeta() {
   const now = Date.now();
   const inUse = new Set(hostHistory.map(r => String(r.questId)));
