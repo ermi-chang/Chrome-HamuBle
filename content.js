@@ -887,6 +887,8 @@
     if (buttons.length === 0) return null;
     const byId = new Map();
     buttons.forEach(el => {
+      // 救援一覧の他人のレイド（自発枠 raid-type='0' 以外）はマイクエストで使わないため記録しない
+      if (el.classList.contains('btn-multi-raid') && el.dataset.raidType !== '0') return;
       const questId = el.dataset.questId;
       if (!questId || byId.has(questId)) return;
       const lim = readQuestLimitCounts(el);
@@ -992,16 +994,25 @@
   const OBSERVE_TARGETS = ['#prt-multi-list', '#prt-search-list'];
   let raidObservers = [];
 
+  // カードの追加・削除に加え、カード内の HP ゲージ（style の width）と参加人数（テキスト）の
+  // 変化でも一覧を更新する。残り時間など他の表示の変化は無視する（毎秒の再取得を避ける）。
+  function isRaidChangeMutation(mutation) {
+    const target = mutation.target;
+    if (mutation.type === 'attributes') {
+      return target.nodeType === 1 &&
+        (target.classList.contains('btn-multi-raid') || target.classList.contains('prt-raid-gauge-inner'));
+    }
+    const el = target.nodeType === 1 ? target : target.parentElement;
+    if (el?.closest?.('.prt-flees-in')) return true;
+    if (mutation.type !== 'childList') return false;
+    for (const n of mutation.addedNodes)   if (n.nodeType === 1 && (n.classList?.contains('lis-raid') || n.querySelector?.('.lis-raid'))) return true;
+    for (const n of mutation.removedNodes) if (n.nodeType === 1 && (n.classList?.contains('lis-raid') || n.querySelector?.('.lis-raid'))) return true;
+    return false;
+  }
+
   function createObserverCallback() {
     return new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        const raidChanged =
-          [...mutation.addedNodes, ...mutation.removedNodes].some(
-            n => n.nodeType === 1 && (n.classList?.contains('lis-raid') || n.querySelector?.('.lis-raid'))
-          ) ||
-          (mutation.type === 'attributes' && mutation.target.closest?.('.btn-multi-raid'));
-        if (raidChanged) { notifyUpdate(); break; }
-      }
+      if (mutations.some(isRaidChangeMutation)) notifyUpdate();
     });
   }
 
@@ -1016,7 +1027,7 @@
       const el = document.querySelector(sel);
       if (!el) continue;
       const obs = createObserverCallback();
-      obs.observe(el, { childList: true, attributes: true, attributeFilter: ['style'] });
+      obs.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style'] });
       raidObservers.push(obs);
     }
     // 接続成功時、既存データをサイドパネルに通知

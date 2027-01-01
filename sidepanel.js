@@ -1740,6 +1740,25 @@ function pruneStaleEtcHosts() {
   return true;
 }
 
+// マイクエストに無く、長期間観測されていないクエスト情報を削除する（ストレージ肥大化防止）。
+// Hell は回数を dataid 単位で共有・保持するため対象外。
+// 削除したクエストの上限値などは、次にクエスト一覧を開いた時に再取得される。
+const QUEST_META_STALE_MS = 30 * 24 * 60 * 60 * 1000;
+function pruneStaleQuestMeta() {
+  const now = Date.now();
+  const inUse = new Set(hostHistory.map(r => String(r.questId)));
+  let changed = false;
+  for (const qid of Object.keys(questMeta)) {
+    if (inUse.has(qid)) continue;
+    const m = questMeta[qid];
+    if (m && m.isHellQuest) continue;
+    if (m && Number.isFinite(m.updatedAt) && now - m.updatedAt <= QUEST_META_STALE_MS) continue;
+    delete questMeta[qid];
+    changed = true;
+  }
+  return changed;
+}
+
 // ── マイクエスト Storage ──────────────────────────────────
 // 旧形式(自発1件=1レコード)を新形式(questId=1エントリ)に集約
 function migrateHostHistoryIfNeeded(raw) {
@@ -1848,6 +1867,7 @@ async function loadHostHistory() {
       if (pruneExpiredActiveEvents())     dirty = true;
       if (pruneExpiredEventBanners())     dirty = true;
       if (pruneStaleEtcHosts())           dirty = true;
+      if (pruneStaleQuestMeta())          dirty = true;
       // 既存ストレージの hell カウンタを dataid 単位に揃える（min 採用）
       if (migrateHellSharedLimited())     dirty = true;
       if (dirty) saveHostHistory();
