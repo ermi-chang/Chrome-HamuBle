@@ -927,6 +927,8 @@ chrome.runtime.onMessage.addListener((message) => {
     const now = Date.now();
     const META_GUARD_MS = 10000;
     for (const e of entries) {
+      // マイクエストに無いクエストの情報は持たない
+      if (!isQuestMetaKept(e.questId, e.isHellQuest ? e : questMeta[e.questId])) continue;
       const prev = questMeta[e.questId] || {};
       const merged = { ...prev, ...e, updatedAt: now };
       // 空文字の questThumbnailSrc が届いたら prev を保持
@@ -1740,19 +1742,19 @@ function pruneStaleEtcHosts() {
   return true;
 }
 
-// マイクエストに無く、長期間観測されていないクエスト情報を削除する（ストレージ肥大化防止）。
-// Hell は回数を dataid 単位で共有・保持するため対象外。
-// 削除したクエストの上限値などは、次にクエスト一覧を開いた時に再取得される。
-const QUEST_META_STALE_MS = 3 * 24 * 60 * 60 * 1000;
+// クエスト情報（questMeta）はマイクエストにあるクエストの分だけ持つ。
+// Hell は一覧で読んだ残り回数を自発時に使うため、マイクエストに無くても残す。
+function isQuestMetaKept(qid, meta) {
+  if (meta && meta.isHellQuest) return true;
+  return hostHistory.some(r => String(r.questId) === String(qid));
+}
+
+// マイクエストから外れたクエストの情報を削除する（保存の直前と起動時に実行）
 function pruneStaleQuestMeta() {
-  const now = Date.now();
   const inUse = new Set(hostHistory.map(r => String(r.questId)));
   let changed = false;
   for (const qid of Object.keys(questMeta)) {
-    if (inUse.has(qid)) continue;
-    const m = questMeta[qid];
-    if (m && m.isHellQuest) continue;
-    if (m && Number.isFinite(m.updatedAt) && now - m.updatedAt <= QUEST_META_STALE_MS) continue;
+    if (inUse.has(qid) || questMeta[qid]?.isHellQuest) continue;
     delete questMeta[qid];
     changed = true;
   }
@@ -1981,6 +1983,7 @@ function saveHostHistory() {
 
 function flushHostHistory() {
   if (hostHistorySaveTimer) { clearTimeout(hostHistorySaveTimer); hostHistorySaveTimer = null; }
+  pruneStaleQuestMeta();
   const current = {
     gbfRfHostHistory:     hostHistory,
     gbfRfQuestMeta:       questMeta,
