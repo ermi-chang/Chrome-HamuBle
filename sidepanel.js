@@ -1062,6 +1062,11 @@ chrome.runtime.onMessage.addListener((message) => {
   } else if (message.type === 'ENEMY_IMG_RESOLVED') {
     if (message.questId && message.thumbnailSrc) {
       if (!questMeta[message.questId]) questMeta[message.questId] = {};
+      // 同じ画像なら保存・再描画しない
+      if (questMeta[message.questId].enemyImgSrc === message.thumbnailSrc) return;
+      // 取得済みの画像（data URL）を、取得失敗時の URL 直指定で上書きしない
+      if (String(questMeta[message.questId].enemyImgSrc || '').startsWith('data:image/') &&
+          !String(message.thumbnailSrc).startsWith('data:')) return;
       questMeta[message.questId].enemyImgSrc = message.thumbnailSrc;
       saveHostHistory();
       refreshHostViews();
@@ -1113,7 +1118,7 @@ chrome.runtime.onMessage.addListener((message) => {
       if (Number.isFinite(message.eventEndMs))   b.eventEndMs   = message.eventEndMs;
       // 終了マーカーは sticky。バナーを「開催終了」群へ固定し、未来日の報酬期間で復活させない。
       if (message.isEventEnd) b.isEventEnd = true;
-      b.lastSeenAt = Date.now();
+      touchBannerSeen(b, Date.now());
     }
     pruneExpiredActiveEvents();
     // activeEvents 変動に同期して hostHistory 側の event エントリも掃除する
@@ -1139,7 +1144,7 @@ chrome.runtime.onMessage.addListener((message) => {
     const teaserChanged = b.isTeaser !== !!message.isTeaser;
     b.isTeaser = !!message.isTeaser;
     b.hash = '#' + path;
-    b.lastSeenAt = now;
+    touchBannerSeen(b, now);
     // 画像が base64 取得済みなら再 fetch しない（freeze）。lastSeenAt のみ更新。
     // 未取得（新規／URL のまま）かつ未依頼のときだけ暫定 URL を立て background へ取得依頼する。
     const cached = String(b.bannerSrc || '').startsWith('data:');
@@ -1310,10 +1315,11 @@ function cssVar(name, fallback) {
   const v = (rootStyle.getPropertyValue(name) || '').trim();
   return v || fallback;
 }
+// CSS トークンは描画中に変わらないため、最初に 1 回だけ読む（カードごとに読まない）
+let hpColors = null;
 function hpCol(p) {
-  return (p === null || p >= 70) ? cssVar('--hp-g', '#3eb503')
-       : (p >= 30)               ? cssVar('--hp-o', '#ffa826')
-       :                           cssVar('--hp-r', '#ff6a33');
+  if (!hpColors) hpColors = { g: cssVar('--hp-g', '#3eb503'), o: cssVar('--hp-o', '#ffa826'), r: cssVar('--hp-r', '#ff6a33') };
+  return (p === null || p >= 70) ? hpColors.g : (p >= 30) ? hpColors.o : hpColors.r;
 }
 function bpHtml(n, half) {
   let d = ''; for (let i = 0; i < 5; i++) d += `<span class="bp-dot${i<n?' on':''}"></span>`;
@@ -1332,6 +1338,19 @@ function cardBodyHTML(r, tail) {
     <span class="row3"><span class="mem">${mem}</span>${bpHtml(r.bp, r.isHalf)}${tail || ''}</span>
   </span>`;
 }
+
+// 救援カードのクリックはリスト側で 1 回だけ受ける（描画のたびにカードごとへ登録しない）
+elList.addEventListener('click', (e) => {
+  const card = e.target.closest('button.card');
+  if (!card || !elList.contains(card)) return;
+  joinRaid(card, {
+    raidId:       card.dataset.raidId,
+    raidUrl:      card.dataset.raidUrl,
+    thumbnailSrc: card.dataset.thumb,
+    chapterName:  card.dataset.name,
+    bp:           parseInt(card.dataset.bp, 10) || 0,
+  });
+});
 
 function setListHTML(html) {
   elList.innerHTML = html;
@@ -1367,15 +1386,6 @@ function render(raids) {
      data-thumb="${esc(r.thumbnailSrc)}" data-name="${esc(r.chapterName)}" data-bp="${r.bp|0}" title="${esc(t('raidClickJoin'))}">${cardBodyHTML(r, tail)}
 </button>`;
   }).join('');
-  elList.querySelectorAll('button.card').forEach(card => {
-    card.addEventListener('click', () => joinRaid(card, {
-      raidId:       card.dataset.raidId,
-      raidUrl:      card.dataset.raidUrl,
-      thumbnailSrc: card.dataset.thumb,
-      chapterName:  card.dataset.name,
-      bp:           parseInt(card.dataset.bp, 10) || 0,
-    }));
-  });
   // 表示中レイドの BP コストと currentBP を比較し、必要ならロック発動 / 解除
   evaluateBpLock(raids);
 }
@@ -1760,6 +1770,8 @@ function migrateHostHistoryIfNeeded(raw) {
 async function loadHostHistory() {
   return new Promise(resolve => {
     chrome.storage.local.get(['gbfRfHostHistory', 'gbfRfQuestMeta', 'gbfRfHostHistoryDate', 'gbfRfEnemyImgCache', 'gbfRfActiveEvents', 'gbfRfEventBanners', 'gbfRfDropEvents', 'gbfRfDropWatch', 'gbfRfDropWatchArchive', 'gbfRfSeenResultKeys'], data => {
+      // 読み込んだ時点の内容を「保存済み」として控える（変わっていないキーを書き戻さないため）
+      seedHostHistorySavedJson(data);
       // ドロップ取得イベント（時系列）と ウォッチリスト
       dropEvents     = Array.isArray(data.gbfRfDropEvents)
         ? data.gbfRfDropEvents.filter(e => e && typeof e === 'object' && e.watchId)
@@ -1929,15 +1941,56 @@ function applyMaxLimitedCountFallback(meta) {
   }
 }
 
+// 保存の軽量化:
+//   - 短時間に連続した保存要求は 1 回にまとめる（マイページのバナー走査などで連発するため）
+//   - 前回保存した内容と比較し、変わったキーだけを書き込む（画像を含む大きなキーの再書き込みを避ける）
+const HOST_HISTORY_SAVE_DELAY_MS = 200;
+let hostHistorySaveTimer = null;
+const hostHistorySavedJson = {};
+
+function seedHostHistorySavedJson(data) {
+  for (const key of ['gbfRfHostHistory', 'gbfRfQuestMeta', 'gbfRfHostHistoryDate', 'gbfRfActiveEvents', 'gbfRfEventBanners']) {
+    try { hostHistorySavedJson[key] = JSON.stringify(data[key] === undefined ? null : data[key]); } catch (_) { /* ignore */ }
+  }
+}
+
 function saveHostHistory() {
-  chrome.storage.local.set({
+  if (hostHistorySaveTimer) return;
+  hostHistorySaveTimer = setTimeout(flushHostHistory, HOST_HISTORY_SAVE_DELAY_MS);
+}
+
+function flushHostHistory() {
+  if (hostHistorySaveTimer) { clearTimeout(hostHistorySaveTimer); hostHistorySaveTimer = null; }
+  const current = {
     gbfRfHostHistory:     hostHistory,
     gbfRfQuestMeta:       questMeta,
     gbfRfHostHistoryDate: hostHistoryDate,
     gbfRfActiveEvents:    activeEvents,
     gbfRfEventBanners:    eventBanners,
+  };
+  const changed = {};
+  const changedJson = {};
+  for (const [key, value] of Object.entries(current)) {
+    let json;
+    try { json = JSON.stringify(value === undefined ? null : value); } catch (_) { json = null; }
+    if (json !== null && json === hostHistorySavedJson[key]) continue;
+    changed[key] = value;
+    changedJson[key] = json;
+  }
+  if (Object.keys(changed).length === 0) return;
+  chrome.storage.local.set(changed, () => {
+    if (chrome.runtime.lastError) return; // 失敗時は次回の保存で再度書き込む
+    for (const [key, json] of Object.entries(changedJson)) {
+      if (json !== null) hostHistorySavedJson[key] = json;
+    }
   });
 }
+
+// パネルを閉じる／隠す直前は待たずに書き込む
+window.addEventListener('pagehide', flushHostHistory);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushHostHistory();
+});
 
 function checkDailyReset() {
   const today = getGBFDateString();
@@ -2009,6 +2062,13 @@ function switchTab(tab) {
     unlockPanel();
   }
   // info タブは静的コンテンツのみのため再描画不要
+}
+
+// バナーの lastSeenAt は日単位の期限判定にしか使わないため、一定間隔ごとにだけ更新する。
+// 観測のたびに更新すると、画像を含む eventBanners を毎回書き直すことになる。
+const BANNER_SEEN_UPDATE_INTERVAL_MS = 10 * 60 * 1000;
+function touchBannerSeen(b, now) {
+  if (!Number.isFinite(b.lastSeenAt) || now - b.lastSeenAt >= BANNER_SEEN_UPDATE_INTERVAL_MS) b.lastSeenAt = now;
 }
 
 // host/event データ更新時に、現在表示中のビュー（マイクエスト or ダッシュボード）を再描画する。

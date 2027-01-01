@@ -52,23 +52,34 @@ chrome.tabs.onUpdated.addListener(async (tabId, _info, tab) => {
   });
 });
 
-// ── メッセージ中継 ───────────────────────────────────
+// ── 画像を取得して base64 data URL にする ──
+// 取得失敗（HTTP エラー・画像以外の応答）は reject する。壊れた内容をキャッシュしないため。
+function fetchImageAsDataUrl(url) {
+  return fetch(url).then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.blob();
+  }).then(blob => new Promise((resolve, reject) => {
+    if (!String(blob.type).startsWith('image/')) { reject(new Error('not image')); return; }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = reader.result;
+      if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) resolve(dataUrl);
+      else reject(new Error('read failed'));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  }));
+}
+
+function sendToPanel(message) {
+  chrome.runtime.sendMessage(message).catch(() => {});
+}
+
+// ── メッセージ処理 ───────────────────────────────────
+// content.js のメッセージは sidepanel.js にも直接届くため、ここで再中継しない
+// （再中継すると同じ通知が 2 回処理される）。background が担うのは敵画像 ID の解決と画像取得のみ。
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (message.type === 'RAID_LIST_UPDATED') {
-    chrome.runtime.sendMessage({ type: 'RAID_LIST_UPDATED', tabId: sender.tab?.id }).catch(() => {});
-    return;
-  }
-  if (message.type === 'RAID_TAB_SWITCHED') {
-    chrome.runtime.sendMessage({ type: 'RAID_TAB_SWITCHED', tabId: sender.tab?.id }).catch(() => {});
-    return;
-  }
-  if (message.type === 'START_JSON_COUNT') {
-    chrome.runtime.sendMessage({ type: 'START_JSON_COUNT', data: message.data }).catch(() => {});
-    return;
-  }
-  // SELF_HOST_DETECTED / HELL_QUEST_CONSUMED は content.js から sidepanel.js へ直接届くため、
-  // ここで再中継すると二重カウント（todayCount +2 等）になる。中継しない。
-  // ただし SELF_HOST_DETECTED の敵画像 ID 解決は background で行う。
+  // SELF_HOST_DETECTED の敵画像 ID 解決は background で行う。
   if (message.type === 'SELF_HOST_DETECTED') {
     const tabId = sender.tab?.id;
     if (tabId) {
@@ -81,32 +92,23 @@ chrome.runtime.onMessage.addListener((message, sender) => {
         const mainId = Math.min(...buf.ids);
         const imgUrl = `https://prd-game-a-granbluefantasy.akamaized.net/assets/img_mid/sp/assets/enemy/s/${mainId}.png`;
         delete enemyImgBuffer[tabId];
-        // 画像を取得してbase64 data URLとしてキャッシュ
-        fetch(imgUrl).then(r => r.blob()).then(blob => {
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const dataUrl = reader.result;
+        const notify = (thumbnailSrc) => sendToPanel({ type: 'ENEMY_IMG_RESOLVED', questId: message.questId, thumbnailSrc });
+        chrome.storage.local.get('gbfRfEnemyImgCache', (data) => {
+          const cached = (data.gbfRfEnemyImgCache || {})[message.questId];
+          // 取得済み（正常な画像）なら取り直さない
+          if (typeof cached === 'string' && cached.startsWith('data:image/')) return;
+          fetchImageAsDataUrl(imgUrl).then(dataUrl => {
             // ストレージに永続キャッシュ
-            chrome.storage.local.get('gbfRfEnemyImgCache', (data) => {
-              const cache = data.gbfRfEnemyImgCache || {};
+            chrome.storage.local.get('gbfRfEnemyImgCache', (latest) => {
+              const cache = latest.gbfRfEnemyImgCache || {};
               cache[message.questId] = dataUrl;
               chrome.storage.local.set({ gbfRfEnemyImgCache: cache });
             });
-            // sidepanelに通知（data URLを送信）
-            chrome.runtime.sendMessage({
-              type: 'ENEMY_IMG_RESOLVED',
-              questId: message.questId,
-              thumbnailSrc: dataUrl,
-            }).catch(() => {});
-          };
-          reader.readAsDataURL(blob);
-        }).catch(() => {
-          // fetchに失敗した場合はURL直指定でフォールバック
-          chrome.runtime.sendMessage({
-            type: 'ENEMY_IMG_RESOLVED',
-            questId: message.questId,
-            thumbnailSrc: imgUrl,
-          }).catch(() => {});
+            notify(dataUrl);
+          }).catch(() => {
+            // 取得に失敗した場合は保存せず、URL直指定でフォールバック（次回の自発で取り直す）
+            notify(imgUrl);
+          });
         });
       };
 
@@ -123,104 +125,24 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     }
     return;
   }
-  if (message.type === 'QUEST_META_UPDATED') {
-    chrome.runtime.sendMessage({
-      type: 'QUEST_META_UPDATED',
-      questMeta: message.questMeta,
-    }).catch(() => {});
-    return;
-  }
-  // ── バトルリザルト ドロップ検出 ──
-  // content.js から DROP_LOGGED / RECENT_DROPS_DETECTED を受け、sidepanel へ中継する。
-  // 永続化（resultKey による dedupe + 累計加算）は sidepanel.js 側で行う。
-  if (message.type === 'DROP_LOGGED') {
-    chrome.runtime.sendMessage({
-      type:       'DROP_LOGGED',
-      resultKey:  message.resultKey,
-      hash:       message.hash,
-      hits:       message.hits,
-      detectedAt: message.detectedAt,
-    }).catch(() => {});
-    return;
-  }
-  if (message.type === 'RECENT_DROPS_DETECTED') {
-    chrome.runtime.sendMessage({
-      type:       'RECENT_DROPS_DETECTED',
-      resultKey:  message.resultKey,
-      drops:      message.drops,
-      detectedAt: message.detectedAt,
-    }).catch(() => {});
-    return;
-  }
   // sidepanel が「未キャッシュ時のみ」依頼するドロップアイコン取得 (s/.jpg)
-  // EVENT_BANNER_FETCH と同じパターンで base64 化して返す。
   if (message.type === 'DROP_ICON_FETCH') {
     const { watchId, iconUrl } = message;
     if (!watchId || !iconUrl) return;
-    fetch(iconUrl).then(r => r.blob()).then(blob => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        chrome.runtime.sendMessage({
-          type:       'DROP_ICON_RESOLVED',
-          watchId,
-          iconUrl,
-          iconCached: reader.result,
-        }).catch(() => {});
-      };
-      reader.readAsDataURL(blob);
-    }).catch(() => {
-      chrome.runtime.sendMessage({
-        type:       'DROP_ICON_RESOLVED',
-        watchId,
-        iconUrl,
-        iconCached: '',
-      }).catch(() => {});
-    });
-    return;
-  }
-  if (message.type === 'EVENT_INFO_DETECTED') {
-    chrome.runtime.sendMessage({
-      type:           'EVENT_INFO_DETECTED',
-      eventName:      message.eventName,
-      title:          message.title,
-      periodText:     message.periodText,
-      periodEndMs:    message.periodEndMs,
-      hash:           message.hash,
-      isTeaser:       !!message.isTeaser,
-      isEnding:       !!message.isEnding,
-      isRewardClaim:  !!message.isRewardClaim,
-      eventStartMs:   Number.isFinite(message.eventStartMs) ? message.eventStartMs : null,
-      eventEndMs:     Number.isFinite(message.eventEndMs)   ? message.eventEndMs   : null,
-    }).catch(() => {});
+    fetchImageAsDataUrl(iconUrl)
+      .catch(() => '')
+      .then(iconCached => sendToPanel({ type: 'DROP_ICON_RESOLVED', watchId, iconUrl, iconCached }));
     return;
   }
   // ── mypage グローバルバナー画像の base64 化 ──
   // sidepanel が「未キャッシュ時のみ」依頼する EVENT_BANNER_FETCH を受けて取得する。
-  // （EVENT_BANNER_DETECTED は sidepanel が直接受信するため、ここでは中継も自動 fetch もしない）
+  // 失敗時は空 bannerSrc を返して pending 解除（URL 表示にフォールバック・次回再試行可）
   if (message.type === 'EVENT_BANNER_FETCH') {
-    const path   = message.path;
-    const imgUrl = message.imgUrl;
+    const { path, imgUrl } = message;
     if (!path || !imgUrl) return;
-    fetch(imgUrl).then(r => r.blob()).then(blob => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        chrome.runtime.sendMessage({
-          type:      'EVENT_BANNER_RESOLVED',
-          path,
-          imgUrl,
-          bannerSrc: reader.result,
-        }).catch(() => {});
-      };
-      reader.readAsDataURL(blob);
-    }).catch(() => {
-      // 失敗時は空 bannerSrc を返して pending 解除（URL 表示にフォールバック・次回再試行可）
-      chrome.runtime.sendMessage({
-        type:      'EVENT_BANNER_RESOLVED',
-        path,
-        imgUrl,
-        bannerSrc: '',
-      }).catch(() => {});
-    });
+    fetchImageAsDataUrl(imgUrl)
+      .catch(() => '')
+      .then(bannerSrc => sendToPanel({ type: 'EVENT_BANNER_RESOLVED', path, imgUrl, bannerSrc }));
     return;
   }
 });

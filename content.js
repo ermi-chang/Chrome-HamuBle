@@ -718,24 +718,36 @@
   // 注意: .prt-global-banner はグローバルメニューのポップアップ側にも存在し、本体とは独立して
   //       柄をランダム描画する。両方を拾うと表示中の柄と食い違うため、必ず .cnt-mypage 配下に限定する。
   // バナーはランダムに切替わるが、sidepanel 側で既存エントリの画像は上書きしない（freeze）。
+  const BANNER_REPORT_DEDUPE_MS = 5000;
+  let lastBannerReportKey = null;
+  let lastBannerReportAt  = 0;
   function tryReportEventBanners() {
     if (!isContextValid()) return;
     const btns = document.querySelectorAll('.cnt-mypage .prt-global-banner .btn-global-banner');
     if (!btns.length) return; // .cnt-mypage 不在（mypage 以外）のページでは sweep を送らない（誤削除防止）
-    const paths = [];
+    const banners = [];
     btns.forEach(btn => {
       const path = (btn.dataset?.href || '').trim();
       if (!/^(event|teaser)\//.test(path)) return;
       const imgUrl = btn.querySelector('.img-global-banner')?.src || '';
       if (!imgUrl) return;
-      paths.push(path);
+      banners.push({ path, imgUrl });
+    });
+    // 描画待ちの再読取りで前回と同じ内容なら送らない（sidepanel 側の処理が増えるだけのため）
+    const reportKey = banners.map(b => b.path + '|' + b.imgUrl).join('\n');
+    const now = Date.now();
+    if (reportKey === lastBannerReportKey && now - lastBannerReportAt < BANNER_REPORT_DEDUPE_MS) return;
+    lastBannerReportKey = reportKey;
+    lastBannerReportAt  = now;
+    const paths = banners.map(b => b.path);
+    for (const { path, imgUrl } of banners) {
       safeSendMessage({
         type:     'EVENT_BANNER_DETECTED',
         path,
         imgUrl,
         isTeaser: /^teaser\//.test(path),
       });
-    });
+    }
     // mypage スイープ完了通知。sidepanel 側で paths に含まれない Teaser を即削除する。
     safeSendMessage({
       type:  'MYPAGE_BANNERS_SWEEP',
@@ -1032,45 +1044,40 @@
   if (document.body) ensureObservers();
   else document.addEventListener('DOMContentLoaded', ensureObservers, { once: true });
 
+  // DOM の非同期描画を待って fn を数回試す（context 失効後は実行しない）
+  function runAfter(fn, ...delays) {
+    for (const ms of delays) setTimeout(() => { if (isContextValid()) fn(); }, ms);
+  }
+
+  function onDomReady(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true });
+    else fn();
+  }
+
   function bootEventAdventPeriodCache() {
     if (!isContextValid()) return;
     if (!isEventAdventHash(location.hash || '')) return;
     refreshEventAdventPeriodCache();
-    setTimeout(() => { if (isContextValid()) refreshEventAdventPeriodCache(); }, 400);
-    setTimeout(() => { if (isContextValid()) refreshEventAdventPeriodCache(); }, 1500);
+    runAfter(refreshEventAdventPeriodCache, 400, 1500);
   }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bootEventAdventPeriodCache, { once: true });
-  } else {
-    bootEventAdventPeriodCache();
-  }
+  onDomReady(bootEventAdventPeriodCache);
 
   // 初期ロード時に mypage 本体バナーを一度読取る
   function bootEventBanners() {
     if (!isContextValid()) return;
     if ((location.hash || '').indexOf('#mypage') !== 0 && !document.querySelector('.cnt-mypage .prt-banner')) return;
-    setTimeout(tryReportEventBanners, 600);
-    setTimeout(tryReportEventBanners, 1800);
+    runAfter(tryReportEventBanners, 600, 1800);
   }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bootEventBanners, { once: true });
-  } else {
-    bootEventBanners();
-  }
+  onDomReady(bootEventBanners);
 
   // extra event タブが既にアクティブな状態で content script が注入されたケース。
   // DOM 描画を待って Hell リストの残数を抽出。
   function bootEventTabHellExtraction() {
     if (!isContextValid()) return;
     if ((location.hash || '').indexOf('#quest/extra') !== 0) return;
-    setTimeout(tryExtractEventTabHell, 400);
-    setTimeout(tryExtractEventTabHell, 1500);
+    runAfter(tryExtractEventTabHell, 400, 1500);
   }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bootEventTabHellExtraction, { once: true });
-  } else {
-    bootEventTabHellExtraction();
-  }
+  onDomReady(bootEventTabHellExtraction);
 
   // ── タブ切り替え検知（新着マルチ↔救援検索）─────────────
   // ゲーム側のタブボタンがクリックされたら拡張側もリセットして再読み込み
@@ -1089,8 +1096,7 @@
     if (!isContextValid()) return;
     const tabBtn = e.target.closest('#tab-event-quest');
     if (!tabBtn) return;
-    setTimeout(tryExtractEventTabHell, 300);
-    setTimeout(tryExtractEventTabHell, 1200);
+    runAfter(tryExtractEventTabHell, 300, 1200);
   }, true);
 
   // ── btn-stage-detail クリック検知（回数メタ取得）────────
@@ -1109,8 +1115,7 @@
         });
       }
     };
-    setTimeout(tryExtract, 500);
-    setTimeout(tryExtract, 1500);
+    runAfter(tryExtract, 500, 1500);
   }, true);
 
   // ── [LEGACY DOM] Hell ボタン (.btn-stage-detail.ex-hell) クリック検知 ───────
@@ -1362,8 +1367,7 @@
         });
       }
     };
-    setTimeout(tryExtract, 500);
-    setTimeout(tryExtract, 1500);
+    runAfter(tryExtract, 500, 1500);
   }, true);
 
   // ── 自発確定検知（サポート召喚石選択後のOKボタン）────
@@ -1512,20 +1516,12 @@
     const hash = location.hash;
 
     if (isEventAdventHash(hash)) {
-      setTimeout(() => {
-        if (!isContextValid()) return;
-        refreshEventAdventPeriodCache();
-      }, 400);
-      setTimeout(() => {
-        if (!isContextValid()) return;
-        refreshEventAdventPeriodCache();
-      }, 1500);
+      runAfter(refreshEventAdventPeriodCache, 400, 1500);
     }
 
     // 開催中／予告イベントページ: #title / #event_name / .prt-period をサイドパネルに送る
     if (isEventOrTeaserHash(hash)) {
-      setTimeout(tryReportEventInfo, 600);
-      setTimeout(tryReportEventInfo, 1800);
+      runAfter(tryReportEventInfo, 600, 1800);
     }
 
     // バトルリザルト画面 (#result_multi/{battleId} 等): ウォッチリスト一致ドロップを 1 回送出
@@ -1541,8 +1537,7 @@
 
     // mypage 本体バナー読取り（バナーは非同期描画されるため遅延 2 段）
     if (hash.indexOf('#mypage') === 0 || document.querySelector('.cnt-mypage .prt-banner')) {
-      setTimeout(tryReportEventBanners, 600);
-      setTimeout(tryReportEventBanners, 1800);
+      runAfter(tryReportEventBanners, 600, 1800);
     }
 
     // assist ページに来た場合に observer を再接続
@@ -1757,8 +1752,7 @@
 
   // 起動時に既にイベントページ上であれば 1 回試行（hashchange を踏まないケース）
   if (isEventOrTeaserHash(location.hash)) {
-    setTimeout(tryReportEventInfo, 600);
-    setTimeout(tryReportEventInfo, 1800);
+    runAfter(tryReportEventInfo, 600, 1800);
   }
 
   // 起動時に既にサポート石選択画面上であれば hash 由来の保留を作る（hashchange を踏まないケース）。
