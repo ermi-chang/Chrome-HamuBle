@@ -1,8 +1,8 @@
 // GBF Raid Filter - Side Panel Script v1.2.2
 
 const DEFAULTS = {
-  hpOn: false, hpMode: 'above', hpVal: 50,
-  memOn: false, memMode: 'below', memVal: 5,
+  hpOn: false, hpMin: 50, hpMax: 100,
+  memOn: false, memMin: 1, memMax: 5,   // memMax: null = 上限なし
   bpOn: false,
   condOpen: false,
   sort: 'default',
@@ -138,13 +138,15 @@ const btnAssistUnclaimed = document.getElementById('btn-assist-unclaimed');
 const btnHome        = document.getElementById('btn-home');
 
 const elHpOn          = document.getElementById('hp-on');
-const elHpModeToggle  = document.getElementById('hp-mode-toggle');
-const elHpVal         = document.getElementById('hp-val');
+const elHpRange       = document.getElementById('hp-range');
+const elHpMin         = document.getElementById('hp-min');
+const elHpMax         = document.getElementById('hp-max');
 const elHpValDisplay  = document.getElementById('hp-val-display');
 const elHpBlock       = document.getElementById('hp-block');
 const elMemOn         = document.getElementById('mem-on');
-const elMemModeToggle = document.getElementById('mem-mode-toggle');
-const elMemVal        = document.getElementById('mem-val');
+const elMemRange      = document.getElementById('mem-range');
+const elMemMin        = document.getElementById('mem-min');
+const elMemMax        = document.getElementById('mem-max');
 const elMemValDisplay = document.getElementById('mem-val-display');
 const elMemBlock      = document.getElementById('mem-block');
 const elBpOn    = document.getElementById('bp-on');
@@ -217,10 +219,44 @@ function saveFavorites() {
   chrome.storage.local.set({ gbfRfFavorites: favorites });
 }
 
+// ── HP / 人数の範囲条件 ───────────────────────────────
+// HP は 0〜100 で全域。人数は 1〜MEM_LIMIT、上限なしは memMax = null
+// （大人数レイドの「N 人以上」を表すため、つまみは MEM_LIMIT の 1 つ右を上限なしとする）。
+const MEM_LIMIT = 6;
+const clampNum = (v, lo, hi, fb) => {
+  const n = parseFloat(v);
+  return Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : fb));
+};
+// 設定 / テンプレートの範囲条件を正規化する。変更があれば true。
+// 旧: hpMode・memMode ('above'|'below') + hpVal・memVal → 新: hpMin/hpMax・memMin/memMax
+function migrateFilterRange(o) {
+  const before = JSON.stringify(o);
+  if (o.hpMin === undefined && o.hpMax === undefined) {
+    const v = clampNum(o.hpVal || 50, 20, 100, 50);
+    const above = (o.hpMode ?? 'above') === 'above';
+    o.hpMin = above ? v : 0;
+    o.hpMax = above ? 100 : v;
+  }
+  if (o.memMin === undefined && o.memMax === undefined) {
+    const v = Math.trunc(clampNum(o.memVal || 5, 1, MEM_LIMIT, 5));
+    const above = (o.memMode ?? 'below') === 'above';
+    o.memMin = above ? v : 1;
+    o.memMax = above ? null : v;
+  }
+  o.hpMax  = clampNum(o.hpMax, 0, 100, 100);
+  o.hpMin  = Math.min(o.hpMax, clampNum(o.hpMin, 0, 100, 0));
+  o.memMax = o.memMax == null ? null : Math.trunc(clampNum(o.memMax, 1, MEM_LIMIT, MEM_LIMIT));
+  o.memMin = Math.min(o.memMax ?? MEM_LIMIT, Math.trunc(clampNum(o.memMin, 1, MEM_LIMIT, 1)));
+  delete o.hpMode; delete o.hpVal; delete o.memMode; delete o.memVal;
+  return JSON.stringify(o) !== before;
+}
+
 async function loadAll() {
   return new Promise(resolve => {
     chrome.storage.local.get(['gbfRfSettings', 'gbfRfTemplates', 'gbfRfFavorites'], data => {
+      let rangeDirty = false;
       if (data.gbfRfSettings) {
+        rangeDirty = migrateFilterRange(data.gbfRfSettings);
         settings = { ...DEFAULTS, ...data.gbfRfSettings };
         // 旧: hostCategoryFilter (string) → 新: hostCategoryFilters (array)
         if (typeof data.gbfRfSettings.hostCategoryFilter === 'string'
@@ -232,6 +268,8 @@ async function loadAll() {
         }
       }
       if (data.gbfRfTemplates) templates = data.gbfRfTemplates;
+      templates.forEach(tpl => { if (migrateFilterRange(tpl)) rangeDirty = true; });
+      if (rangeDirty) saveAll();
       if (Array.isArray(data.gbfRfFavorites)) favorites = data.gbfRfFavorites;
       // ── マイグレーション: 旧 5 スロット → 新 10 スロット、customName / addedAt 補完 ──
       if (favorites.length < FAV_SLOT_COUNT) {
@@ -255,21 +293,7 @@ async function loadAll() {
 
 function applySettingsToUI() {
   elHpOn.checked     = settings.hpOn;
-  setModeToggle(elHpModeToggle, settings.hpMode);
-  // hp/mem の range 範囲外マイグレーションは先にまとめて行い、
-  // saveAll() を 1 回だけにすることで中間状態が storage に書き込まれないようにする。
-  const clampedHp  = Math.min(100, Math.max(20, (parseFloat(settings.hpVal) || 50)));
-  const clampedMem = Math.min(6,   Math.max(1,  (parseInt(settings.memVal, 10) || 5)));
-  let migrated = false;
-  if (clampedHp  !== settings.hpVal)  { settings.hpVal  = clampedHp;  migrated = true; }
-  if (clampedMem !== settings.memVal) { settings.memVal = clampedMem; migrated = true; }
-  if (migrated) saveAll();
-  elHpVal.value      = clampedHp;
-  elHpValDisplay.textContent = clampedHp;
   elMemOn.checked    = settings.memOn;
-  setModeToggle(elMemModeToggle, settings.memMode);
-  elMemVal.value     = clampedMem;
-  elMemValDisplay.textContent = clampedMem;
   elBpOn.checked     = settings.bpOn;
   elSort.value       = settings.sort;
   setPillValue('icon-bar-pos-btns',      settings.iconBarPos || 'left');
@@ -294,13 +318,6 @@ const setPillValue = (id, v) =>
 
 const getPillValue = (id, fb) =>
   document.querySelector(`#${id} .pill.active`)?.dataset.value ?? fb;
-
-function setModeToggle(toggleEl, mode) {
-  toggleEl.querySelectorAll('.mode-btn').forEach(b =>
-    b.setAttribute('aria-pressed', b.dataset.mode === mode ? 'true' : 'false'));
-}
-const getModeToggle = (toggleEl, fb) =>
-  toggleEl.querySelector('.mode-btn[aria-pressed="true"]')?.dataset.mode ?? fb;
 
 function updateLangPicker(lang) {
   document.querySelectorAll('#lang-btns .pill').forEach(b => {
@@ -344,13 +361,8 @@ function applyHostHistoryCols() {
 
 function readSettingsFromUI() {
   settings.hpOn    = elHpOn.checked;
-  settings.hpMode  = getModeToggle(elHpModeToggle, 'above');
-  const hpRaw     = parseFloat(elHpVal.value) || 50;
-  settings.hpVal  = Math.min(100, Math.max(20, hpRaw));
   settings.memOn   = elMemOn.checked;
-  settings.memMode = getModeToggle(elMemModeToggle, 'below');
-  const memRaw    = parseInt(elMemVal.value, 10) || 5;
-  settings.memVal = Math.min(6, Math.max(1, memRaw));
+  // HP / 人数の範囲はスライダー操作時に onRangeInput が settings を直接更新する
   settings.bpOn    = elBpOn.checked;
   settings.sort    = elSort.value;
   settings.iconBarPos      = getPillValue('icon-bar-pos-btns', 'left');
@@ -364,14 +376,41 @@ function readSettingsFromUI() {
 
 // ── 条件パネル（HP / 人数 / FP）───────────────────────
 // 現在の条件は畳んでいる間も条件ボタンのラベルに要約表示する。
+function rangeSummary(min, max, floor, ceil) {
+  if (max === ceil)  return `≥${min}`;
+  if (min === floor) return `≤${max}`;
+  return min === max ? `${min}` : `${min}〜${max}`;
+}
 function condSummaryText() {
   const parts = [];
-  if (settings.hpOn)  parts.push(`HP${settings.hpMode === 'above' ? '≥' : '≤'}${settings.hpVal}`);
-  if (settings.memOn) parts.push(`${t('filterMem')}${settings.memMode === 'above' ? '≥' : '≤'}${settings.memVal}`);
+  if (settings.hpOn)  parts.push(`HP${rangeSummary(settings.hpMin, settings.hpMax, 0, 100)}`);
+  if (settings.memOn) parts.push(`${t('filterMem')}${rangeSummary(settings.memMin, settings.memMax, 1, null)}`);
   if (settings.bpOn)  parts.push(t('filterFp'));
   return parts.length ? parts.join(' · ') : t('filterCondNone');
 }
+// つまみ・塗り・数値表示を settings に合わせる
+function updateRangeUI() {
+  const paint = (rangeEl, minEl, maxEl, lo, hi) => {
+    minEl.value = lo;
+    maxEl.value = hi;
+    const from = +minEl.min, span = +minEl.max - from;
+    rangeEl.style.setProperty('--lo', (minEl.value - from) / span);
+    rangeEl.style.setProperty('--hi', (maxEl.value - from) / span);
+  };
+  const { hpMin, hpMax, memMin, memMax } = settings;
+  const pct = t('filterPercent'), ppl = t('filterPeople');
+  paint(elHpRange,  elHpMin,  elHpMax,  hpMin,  hpMax);
+  paint(elMemRange, elMemMin, elMemMax, memMin, memMax ?? MEM_LIMIT + 1);
+  elHpValDisplay.textContent  = hpMin === hpMax ? `${hpMin}${pct}` : `${hpMin}〜${hpMax}${pct}`;
+  elMemValDisplay.textContent = memMax === null ? `${memMin}${ppl}〜`
+    : memMin === memMax ? `${memMin}${ppl}` : `${memMin}〜${memMax}${ppl}`;
+  elHpMin.setAttribute('aria-valuetext',  `${hpMin}${pct}`);
+  elHpMax.setAttribute('aria-valuetext',  `${hpMax}${pct}`);
+  elMemMin.setAttribute('aria-valuetext', `${memMin}${ppl}`);
+  elMemMax.setAttribute('aria-valuetext', memMax === null ? '∞' : `${memMax}${ppl}`);
+}
 function updateCondUI() {
+  updateRangeUI();
   if (elCondSummary) elCondSummary.textContent = condSummaryText();
   if (btnCond) btnCond.classList.toggle('has-cond', !!(settings.hpOn || settings.memOn || settings.bpOn));
 }
@@ -1194,17 +1233,15 @@ function filterSnapshot(name) {
   return {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
     name,
-    hpOn: settings.hpOn, hpMode: settings.hpMode, hpVal: settings.hpVal,
-    memOn: settings.memOn, memMode: settings.memMode, memVal: settings.memVal,
+    hpOn: settings.hpOn, hpMin: settings.hpMin, hpMax: settings.hpMax,
+    memOn: settings.memOn, memMin: settings.memMin, memMax: settings.memMax,
     bpOn: settings.bpOn,
   };
 }
 function applyTemplate(tpl) {
   activeTplId = tpl.id;
-  settings.hpOn = tpl.hpOn; settings.hpMode = tpl.hpMode;
-  settings.hpVal = Math.min(100, Math.max(20, (parseFloat(tpl.hpVal) || 50)));
-  settings.memOn = tpl.memOn; settings.memMode = tpl.memMode;
-  settings.memVal = Math.min(6, Math.max(1, (parseInt(tpl.memVal, 10) || 5)));
+  settings.hpOn = tpl.hpOn; settings.hpMin = tpl.hpMin; settings.hpMax = tpl.hpMax;
+  settings.memOn = tpl.memOn; settings.memMin = tpl.memMin; settings.memMax = tpl.memMax;
   settings.bpOn = tpl.bpOn ?? false;
   applySettingsToUI(); saveAll(); renderTemplates(); renderFiltered();
 }
@@ -1236,12 +1273,12 @@ function isJoinedRaid(r) {
 function filtered() {
   let r = [...allRaids];
   if (settings.hpOn) {
-    const v = settings.hpVal;
-    r = r.filter(x => x.hpPercent !== null && (settings.hpMode === 'above' ? x.hpPercent >= v : x.hpPercent <= v));
+    const { hpMin, hpMax } = settings;
+    r = r.filter(x => x.hpPercent !== null && x.hpPercent >= hpMin && x.hpPercent <= hpMax);
   }
   if (settings.memOn) {
-    const v = settings.memVal;
-    r = r.filter(x => x.memberCurrent !== null && (settings.memMode === 'above' ? x.memberCurrent >= v : x.memberCurrent <= v));
+    const { memMin, memMax } = settings;
+    r = r.filter(x => x.memberCurrent !== null && x.memberCurrent >= memMin && (memMax === null || x.memberCurrent <= memMax));
   }
   if (settings.bpOn) {
     r = r.filter(x => x.bpDecreased);
@@ -2822,8 +2859,6 @@ async function hostQuest(card, entry) {
 
 // ── フィルター変更イベント ─────────────────────────────
 function onFilterChange() {
-  elHpValDisplay.textContent = elHpVal.value;
-  elMemValDisplay.textContent = elMemVal.value;
   readSettingsFromUI();
   updateFilterBlockState();
   updateCondUI();
@@ -2833,13 +2868,33 @@ function onFilterChange() {
   renderFiltered();
 }
 [elHpOn, elMemOn, elBpOn, elSort].forEach(el => el.addEventListener('change', onFilterChange));
-[elHpVal, elMemVal].forEach(el => el.addEventListener('input', onFilterChange));
-[elHpModeToggle, elMemModeToggle].forEach(toggle => {
-  toggle.addEventListener('click', e => {
-    const btn = e.target.closest('.mode-btn');
-    if (!btn) return;
-    setModeToggle(toggle, btn.dataset.mode);
-    onFilterChange();
+// 動かした側だけを更新し、もう一方のつまみを越えない位置で止める
+function onRangeInput(el) {
+  const v = Number(el.value);
+  const { hpMin, hpMax, memMin, memMax } = settings;
+  if (el === elHpMin)  settings.hpMin  = Math.min(v, settings.hpMax);
+  if (el === elHpMax)  settings.hpMax  = Math.max(v, settings.hpMin);
+  if (el === elMemMin) settings.memMin = Math.min(v, settings.memMax ?? MEM_LIMIT);
+  if (el === elMemMax) settings.memMax = v > MEM_LIMIT ? null : Math.max(v, settings.memMin);
+  // 値が変わらなければ、つまみの表示だけ戻して再描画・保存は省く
+  if (settings.hpMin === hpMin && settings.hpMax === hpMax &&
+      settings.memMin === memMin && settings.memMax === memMax) {
+    updateRangeUI();
+    return;
+  }
+  onFilterChange();
+}
+[elHpMin, elHpMax, elMemMin, elMemMax].forEach(el => el.addEventListener('input', () => onRangeInput(el)));
+// 溝を押したら近い方のつまみを動かす（input 自体はつまみ以外クリックを受けない）
+[[elHpRange, elHpMin, elHpMax], [elMemRange, elMemMin, elMemMax]].forEach(([rangeEl, minEl, maxEl]) => {
+  rangeEl.addEventListener('pointerdown', e => {
+    if (e.target !== rangeEl || e.button !== 0) return;
+    const rect = rangeEl.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left - 14) / (rect.width - 28)));
+    const v = +minEl.min + ratio * (minEl.max - minEl.min);
+    const el = Math.abs(v - minEl.value) < Math.abs(v - maxEl.value) || v < minEl.value ? minEl : maxEl;
+    el.value = v;
+    onRangeInput(el);
   });
 });
 

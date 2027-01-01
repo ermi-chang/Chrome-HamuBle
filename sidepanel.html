@@ -440,7 +440,7 @@
            ソートは results-bar 右端へ吸収。カード 1 枚目の到達位置を上げるのが目的。 */
     .ctl { padding: 8px 10px 7px; background: var(--bg1); flex-shrink: 0; }
     .ctl-quick { display: flex; gap: 6px; margin-bottom: 7px; }
-    .ctl-row { display: flex; align-items: flex-start; gap: 6px; }
+    .ctl-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
 
     .btn-assist {
       flex: 1;
@@ -594,24 +594,25 @@
     .filter-check { width: 15px; height: 15px; cursor: pointer; accent-color: var(--acc); flex-shrink: 0; }
     .filter-block-title { font-size: 12px; font-weight: 600; color: var(--tx0); cursor: pointer; flex-shrink: 0; min-width: 28px; }
     .filter-block.disabled .filter-block-title { color: var(--tx2); }
-    .filter-block > input[type="range"] { flex: 1; min-width: 0; accent-color: var(--acc); cursor: pointer; height: 18px; padding: 0; margin: 0; }
-    .filter-block > .filter-val-display { font-size: 11px; color: var(--acc); font-weight: 700; flex-shrink: 0; min-width: 36px; text-align: right; }
-    .filter-mode-toggle { display: inline-flex; border: 1px solid var(--bdr2); border-radius: var(--r-sm); overflow: hidden; flex-shrink: 0; }
-    .filter-mode-toggle .mode-btn {
-      background: var(--bg3); color: var(--tx2); border: none;
-      padding: 3px 8px; font-size: 11px; cursor: pointer;
-      transition: background .12s, color .12s;
-    }
-    .filter-mode-toggle .mode-btn:hover:not([aria-pressed="true"]) { color: var(--acc); }
-    .filter-mode-toggle .mode-btn[aria-pressed="true"] { background: var(--acc); color: var(--bg0); font-weight: 700; }
-    .filter-mode-toggle .mode-btn + .mode-btn { border-left: 1px solid var(--bdr2); }
+    /* 下限・上限の 2 つまみ。input を左右に 14px（つまみ幅）ずらして重ね、同じ値でも並んで掴めるようにする */
+    .range2 { position: relative; flex: 1; min-width: 0; height: 18px; cursor: pointer; }
+    .range2::before, .range2::after { content: ""; position: absolute; top: 7px; height: 4px; border-radius: 2px; pointer-events: none; }
+    .range2::before { left: 0; right: 0; background: var(--bdr2); }
+    .range2::after { left: calc(7px + var(--lo, 0) * (100% - 28px)); right: calc(7px + (1 - var(--hi, 1)) * (100% - 28px)); background: var(--acc); }
+    .range2 input { -webkit-appearance: none; appearance: none; position: absolute; z-index: 1; top: 0; left: 0; width: calc(100% - 14px); height: 18px; margin: 0; padding: 0; background: none; pointer-events: none; }
+    .range2 input + input { left: 14px; }
+    .range2 input::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--acc); border: 2px solid var(--bg2); cursor: pointer; pointer-events: auto; }
+    .range2 input:focus-visible { outline: none; }
+    .range2 input:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--acc); }
+    .filter-block > .filter-val-display { font-size: 11px; color: var(--acc); font-weight: 700; flex-shrink: 0; min-width: 58px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
     select:focus-visible, input[type="number"]:focus-visible { border-color: var(--acc); }
     .filter-block.disabled > :not(.filter-check):not(.filter-block-title) { opacity: 0.4; pointer-events: none; }
+    .filter-block.disabled .range2 input::-webkit-slider-thumb { pointer-events: none; }
 
     /* ── Template chips（.ctl-row 内・1 タップで条件切替する最速動線なので常時表示） ── */
     .template-scroll {
       display: flex; align-items: center; gap: 5px;
-      flex: 1; min-width: 0;
+      flex: 1; min-width: min-content;  /* 範囲の要約で条件ボタンが長いときは重ねず次の行へ送る */
       flex-wrap: wrap;      /* ← 折り返し */
     }
     .tpl-chip { display: flex; align-items: center; background: var(--bg2); border: 1px solid var(--bdr); border-radius: var(--r-pill); flex-shrink: 0; overflow: hidden; transition: border-color .12s ease-out; }
@@ -1160,7 +1161,7 @@
 <div class="support-bar" id="support-bar">
   <span class="support-bar-text" data-i18n="supportBarLabel">支持开发</span>
   <a class="support-bar-btn support-bmc" href="https://buymeacoffee.com/ermichanglv"
-     target="_blank" rel="noopener" title="Buy Me a Coffee">☕ Coffee</a>
+     target="_blank" rel="noopener" title="Buy Me a Coffee">☕ Support Me with a Coffee</a>
   <a class="support-bar-btn support-afdian" href="https://ifdian.net/a/ermi-chang"
      target="_blank" rel="noopener" title="爱发电">💙 爱发电</a>
 </div>
@@ -1267,22 +1268,20 @@
       <div class="filter-block disabled" id="hp-block">
       <input type="checkbox" class="filter-check" id="hp-on">
       <label class="filter-block-title" for="hp-on">HP</label>
-      <input type="range" id="hp-val" min="20" max="100" step="10" value="50">
-      <span class="filter-val-display"><span id="hp-val-display">50</span>%</span>
-      <div class="filter-mode-toggle" id="hp-mode-toggle" role="group">
-        <button type="button" class="mode-btn" data-mode="above" data-i18n="filterAbove" aria-pressed="true">以上</button>
-        <button type="button" class="mode-btn" data-mode="below" data-i18n="filterBelow" aria-pressed="false">以下</button>
+      <div class="range2" id="hp-range" role="group" aria-label="HP">
+        <input type="range" id="hp-min" min="0" max="100" step="10" value="50" data-i18n-aria-label="filterAbove" aria-label="以上">
+        <input type="range" id="hp-max" min="0" max="100" step="10" value="100" data-i18n-aria-label="filterBelow" aria-label="以下">
       </div>
+      <span class="filter-val-display" id="hp-val-display">50〜100%</span>
     </div>
     <div class="filter-block disabled" id="mem-block">
       <input type="checkbox" class="filter-check" id="mem-on">
       <label class="filter-block-title" for="mem-on" data-i18n="filterMem">人数</label>
-      <input type="range" id="mem-val" min="1" max="6" step="1" value="5">
-      <span class="filter-val-display"><span id="mem-val-display">5</span><span data-i18n="filterPeople">人</span></span>
-      <div class="filter-mode-toggle" id="mem-mode-toggle" role="group">
-        <button type="button" class="mode-btn" data-mode="above" data-i18n="filterAbove" aria-pressed="false">以上</button>
-        <button type="button" class="mode-btn" data-mode="below" data-i18n="filterBelow" aria-pressed="true">以下</button>
+      <div class="range2" id="mem-range" role="group" data-i18n-aria-label="filterMem" aria-label="人数">
+        <input type="range" id="mem-min" min="1" max="7" step="1" value="1" data-i18n-aria-label="filterAbove" aria-label="以上">
+        <input type="range" id="mem-max" min="1" max="7" step="1" value="5" data-i18n-aria-label="filterBelow" aria-label="以下">
       </div>
+      <span class="filter-val-display" id="mem-val-display">1〜5人</span>
     </div>
     <div class="filter-block disabled" id="bp-block">
       <input type="checkbox" class="filter-check" id="bp-on">
